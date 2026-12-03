@@ -2,6 +2,14 @@
 
 Il formato segue [Keep a Changelog](https://keepachangelog.com/it/1.1.0/) e la numerazione [Semantic Versioning](https://semver.org/lang/it/). La versione si cambia in `Resources/Info.plist` (`CFBundleShortVersionString` solo numerico, `BackupMeVersionLabel` col nome completo mostrato nel menu, es. `1.0.0-rc2`, e `CFBundleVersion` +1 a ogni rilascio).
 
+## [1.2.0] - 2026-12-03
+
+I file scritti mentre il backup li legge (un registro, un database, il disco di una macchina virtuale) si salvano invece di essere saltati con un avviso. Il formato dell'archivio e il kit di ripristino non cambiano.
+
+### Cambiato
+- Un file che cambia mentre viene letto si rilegge da un clone: una copia fatta in un istante sullo stesso volume, che non occupa spazio e che nessun altro scrive. Nel backup finisce il file com'era in quel momento. Prima si riprovava subito sul file stesso e, se cambiava ancora, lo si saltava con «modificato durante la lettura, saltato». Il clone si può fare sui volumi APFS, quindi nella cartella Inizio e sui dischi esterni formattati per il Mac. La copia è coerente per il singolo file, non tra file collegati: un database aperto e il suo registro delle modifiche possono risultare di due momenti diversi.
+- Dove il clone non si può fare (dischi exFAT o FAT, NAS, volumi in sola lettura) un file già presente in un backup viene saltato senza avviso per due backup di fila, e lo trovi in **Impostazioni › Esclusioni** tra i file saltati nell'ultimo backup; dal terzo backup di fila torna l'avviso. Appena il file viene salvato il conteggio riparte. Un file mai salvato avvisa subito, come prima. Il backup in cui il file è stato saltato non lo contiene: resta la copia dei backup precedenti.
+
 ## [1.1.0] - 2026-11-25
 
 La finestra di Sfoglia backup è nuova, con le correzioni della revisione avversativa che l'ha preceduta. Il motore, il formato dell'archivio e il kit di ripristino non cambiano.
