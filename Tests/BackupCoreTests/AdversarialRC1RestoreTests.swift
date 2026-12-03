@@ -18,33 +18,8 @@ import Testing
         return (repo, try repo.readSnapshot(try #require(r.snapshotID)))
     }
 
-    func run(_ tool: String, _ args: [String]) throws -> (status: Int32, out: String) {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: tool)
-        p.arguments = args
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = pipe
-        p.standardInput = FileHandle.nullDevice
-        try p.run()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 30) { if p.isRunning { p.terminate() } }
-        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
-        return (p.terminationStatus, out)
-    }
-
     func kitRestore(_ id: String, to out: URL) throws -> (status: Int32, out: String) {
         try run("/bin/sh", [kit.appending(path: "RIPRISTINO.command").path, "--si", "Mac", id, out.path])
-    }
-
-    /// A small disk image of filesystem `fs`, mounted until `body` returns.
-    func withVolume(_ fs: String, _ body: (URL) throws -> Void) throws {
-        let dir = tmp(), mount = dir.appending(path: "vol"), image = dir.appending(path: "vol.dmg")
-        try fm.createDirectory(at: mount, withIntermediateDirectories: true)
-        try #require(try run("/usr/bin/hdiutil", ["create", "-quiet", "-size", "40m", "-fs", fs, "-volname", "T", image.path]).status == 0)
-        try #require(try run("/usr/bin/hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", mount.path, image.path]).status == 0)
-        defer { _ = try? run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", mount.path]) }
-        try body(mount)
     }
 
     func entry(_ source: String, _ path: String, _ kind: EntryKind, data: Data = Data()) -> Entry {

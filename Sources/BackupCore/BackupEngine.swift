@@ -12,7 +12,8 @@ public struct BackupReport: Codable, Sendable {
     /// Folders skipped by the excludes or a CACHEDIR.TAG, and files over the size limit, as
     /// "<source folder name>/<path>"; at most 200.
     public var excluded: [String]?
-    /// Files left out because macOS denied reading them (`skipUnreadable`), as absolute paths; at most 200.
+    /// Files left out without a warning, as absolute paths; at most 200: macOS denied reading them (`skipUnreadable`),
+    /// or they were changing while read and are already in an earlier backup.
     public var skipped: [String]?
     /// Files and folders only in the cloud (iCloud "Ottimizza spazio", File Provider): not downloaded, so not
     /// in this backup unless an earlier one already had their content.
@@ -216,6 +217,8 @@ public final class BackupEngine {
     }
 
     static let excludedLimit = 200
+    /// A file changing while read, and already in the backups, is a warning from this many backups in a row.
+    static let skipsBeforeWarning = 3
 
     /// At most `excludedLimit` lines, then one saying how many more there were.
     static func bounded(_ lines: [String], _ what: String, _ one: String) -> [String] {
@@ -374,8 +377,10 @@ public final class BackupEngine {
             warnings.append("\(path): troppo grande per il filesystem della destinazione (al massimo \(limit) per file), non salvato")
             return nil
         }
-        let url = URL(fileURLWithPath: path)
+        var url = URL(fileURLWithPath: path)
         var st = initial
+        var clone: URL?
+        defer { if let clone { Self.discard(clone) } }
         for attempt in 0..<2 {
             let big = st.size >= Repository.streamThreshold
             var data = Data()
@@ -400,7 +405,7 @@ public final class BackupEngine {
                 }
                 return nil
             }
-            var stable = FileStat(path: path).map { $0.unchanged(since: st) } ?? false
+            var stable = FileStat(path: url.path).map { $0.unchanged(since: st) } ?? false
             var written: Int64 = 0
             if stable, !repository.hasObject(hash) {
                 // a big file that can't fit is not copied until the disk is full, at every attempt
@@ -422,8 +427,17 @@ public final class BackupEngine {
                 }
             }
             guard stable else {
-                if attempt == 0, let again = FileStat(path: path) { st = again; continue }
-                warnings.append("\(path): modificato durante la lettura, saltato")
+                // being written: read again from a clone, the file as it was at one moment and that nobody else writes.
+                // Where none can be made (not APFS, a read-only volume) the file itself is read once more
+                if attempt == 0 {
+                    clone = Self.clone(path)
+                    url = clone ?? url
+                    if let again = FileStat(path: url.path) { st = again; continue }
+                }
+                // already in the backups: said only when it happens some backups in a row, a file never saved at once
+                if cache.knows(path), cache.skipped(path) < Self.skipsBeforeWarning { denied.append(path) } else {
+                    warnings.append("\(path): modificato durante la lettura, saltato")
+                }
                 return nil
             }
             // racily clean: where times are kept to the second (HFS+, FAT, some NAS) a same-size rewrite in this
@@ -432,10 +446,30 @@ public final class BackupEngine {
             // which only the system sets: an mtime in the future would make it racy for good
             let whole = st.ctime.timeIntervalSince1970.rounded() == st.ctime.timeIntervalSince1970 // APFS keeps nanoseconds
             let racy = whole && Date().timeIntervalSince(st.ctime) <= 2
-            cache.store(path: path, inode: st.inode, size: st.size, mtime: racy ? .distantPast : st.mtime, ctime: st.ctime, hash: hash)
+            // a clone's inode and ctime are its own: read again next time too, as a file still being written would be
+            cache.store(path: path, inode: st.inode, size: st.size, mtime: racy || clone != nil ? .distantPast : st.mtime,
+                        ctime: st.ctime, hash: hash)
             return (hash, st, written)
         }
         return nil
+    }
+
+    /// A clone of the file in a private folder of its own volume: made in an instant, it takes no space and holds the
+    /// file as it was at that moment. nil where it can't be made.
+    static func clone(_ path: String) -> URL? {
+        let fm = FileManager.default
+        guard let dir = try? fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                    appropriateFor: URL(fileURLWithPath: path), create: true) else { return nil }
+        let copy = dir.appending(path: "clone")
+        guard clonefile(path, copy.path, UInt32(CLONE_NOFOLLOW)) == 0 else { try? fm.removeItem(at: dir); return nil }
+        return copy
+    }
+
+    /// Removes a clone and its folder. shortcut: one left by a crash while a big file is read stays in the volume's
+    /// temporary items until macOS clears them; remove leftovers when a backup starts if they are ever seen.
+    static func discard(_ clone: URL) {
+        lchflags(clone.path, 0) // a clone keeps its source's flags: an append-only log (uappnd) couldn't be removed
+        try? FileManager.default.removeItem(at: clone.deletingLastPathComponent())
     }
 
     /// The POSIX error under a Foundation one (ENOSPC, EACCES…), wherever Foundation put it.
