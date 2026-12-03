@@ -17,12 +17,19 @@ public final class HashCache {
     // seen is a flag of the item, not a set of paths: that set held a second copy of every path (100+ MB at 1M files)
     private var items: [String: Item]
     private var changed = false
+    /// Backups in a row that left a file out because it was changing while read, by path. In a small file of its own
+    /// beside the cache: the cache's format stays as it is.
+    private var skips: [String: Int]
+    private var savedSkips: [String: Int]
+    private var skipsURL: URL { url.appendingPathExtension("skips") }
     /// Digest of the last manifest written, to skip writing an identical one.
     public var lastManifest: (digest: String, id: String)? { didSet { changed = true } }
 
     public init(url: URL) {
         self.url = url
         items = [:]
+        skips = (try? JSONDecoder().decode([String: Int].self, from: Data(contentsOf: url.appendingPathExtension("skips")))) ?? [:]
+        savedSkips = skips
         // a pool: the file and its decompressed copy (tens of MB) would otherwise stay until the backup ends
         changed = autoreleasepool {
             guard let data = try? Data(contentsOf: url) else { return false }
@@ -50,7 +57,16 @@ public final class HashCache {
 
     public func store(path: String, inode: UInt64, size: Int64, mtime: Date, ctime: Date, hash: String) {
         items[path] = Item(inode: inode, size: size, mtime: mtime, ctime: ctime, hash: hash, seen: true)
+        skips[path] = nil
         changed = true
+    }
+
+    /// Counts this backup among those in a row that left `path` out because it was changing while read, and returns
+    /// how many they are now. Storing the file ends the row.
+    public func skipped(_ path: String) -> Int {
+        let count = (savedSkips[path] ?? 0) + 1 // from the last save: a source read twice in one backup counts once
+        skips[path] = count
+        return count
     }
 
     /// True if this file was read in an earlier run: it is in the backups.
@@ -63,9 +79,13 @@ public final class HashCache {
     /// would mean reading and hashing every file again at the next attempt.
     public func save(dropUnseen: Bool = true) throws {
         let unseen = dropUnseen ? items.filter { !$0.value.seen }.map(\.key) : []
-        for k in unseen { items[k] = nil }
-        guard changed || !unseen.isEmpty else { return }
+        for k in unseen { items[k] = nil; skips[k] = nil }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if skips != savedSkips {
+            try JSONEncoder().encode(skips).write(to: skipsURL, options: .atomic)
+            savedSkips = skips
+        }
+        guard changed || !unseen.isEmpty else { return }
         // shortcut: rewritten whole when anything changed (~66 MB with a million files); keep it in the app and save
         // it once a day if that is still too much for the SSD
         try autoreleasepool { try write() } // its buffers (tens of MB) freed now, not when the run ends
